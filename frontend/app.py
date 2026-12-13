@@ -1,31 +1,36 @@
-import requests
+import logging
+import os
+from typing import Any
+
 import streamlit as st
 from dotenv import load_dotenv
 
-if __package__:
-    from .config import get_setting, is_secure_api_url
-else:
-    from config import get_setting, is_secure_api_url
-
 load_dotenv()
+
+logger = logging.getLogger(__name__)
+MODEL_NAME = os.getenv(
+    "MODEL_NAME",
+    "distilbert/distilbert-base-uncased-finetuned-sst-2-english",
+)
 
 st.set_page_config(page_title="Müşteri Yorum Analizi", page_icon="💬")
 
 st.title("Müşteri Yorum Analizi")
 st.write("Yorumun duygu durumunu DistilBERT ile anında analiz edin.")
+st.caption("İlk analiz sırasında DistilBERT modeli indirilip yüklenir; bu işlem biraz sürebilir.")
 
-api_url = get_setting("API_URL").rstrip("/")
-api_key = get_setting("API_KEY")
 
-if not api_url or not api_key:
-    st.error(
-        "Uygulama henüz yapılandırılmadı. Streamlit Secrets bölümüne API_URL ve "
-        "API_KEY ekleyin. Yerel kullanımda .env dosyasını doldurun."
+@st.cache_resource(show_spinner="DistilBERT modeli indiriliyor ve yükleniyor...")
+def get_classifier() -> Any:
+    from transformers import pipeline
+
+    return pipeline(
+        "sentiment-analysis",
+        model=MODEL_NAME,
+        tokenizer=MODEL_NAME,
+        framework="pt",
+        device=-1,
     )
-    st.stop()
-if not is_secure_api_url(api_url):
-    st.error("API_URL HTTPS kullanmalı. Yerel geliştirmede localhost adresleri kullanılabilir.")
-    st.stop()
 
 with st.form("sentiment_form"):
     review = st.text_area(
@@ -39,34 +44,34 @@ with st.form("sentiment_form"):
 if submitted:
     if not review.strip():
         st.warning("Lütfen analiz edilecek bir yorum girin.")
-    elif not api_key:
-        st.error("API anahtarı yapılandırılmamış. Uygulama yöneticinize başvurun.")
     else:
         try:
-            response = requests.post(
-                f"{api_url}/analyze",
-                headers={"X-API-Key": api_key},
-                json={"text": review},
-                timeout=60,
+            predictions = get_classifier()(review.strip(), truncation=True, top_k=None)
+        except (OSError, RuntimeError, ValueError):
+            logger.exception("DistilBERT sentiment analysis failed.")
+            st.error(
+                "Model yüklenemedi veya analiz tamamlanamadı. Biraz sonra tekrar deneyin; "
+                "sorun sürerse uygulama loglarını kontrol edin."
             )
-            response.raise_for_status()
-            result = response.json()
-        except requests.Timeout:
-            st.error("API yanıt vermedi. Lütfen biraz sonra tekrar deneyin.")
-        except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code == 401:
-                st.error("API anahtarı geçersiz. Uygulama yöneticinize başvurun.")
-            else:
-                st.error("Analiz tamamlanamadı. API durumunu kontrol edip tekrar deneyin.")
-        except requests.RequestException:
-            st.error("API'ye bağlanılamadı. API adresini ve sunucu durumunu kontrol edin.")
         else:
-            label = "Pozitif" if result["sentiment"] == "positive" else "Negatif"
-            color = "green" if result["sentiment"] == "positive" else "red"
-            st.markdown(f"### Duygu: :{color}[{label}]")
-            st.metric("Güven", f"{result['confidence']:.1%}")
-            st.caption(
-                "Pozitif: "
-                f"{result['positive_score']:.1%} · Negatif: "
-                f"{result['negative_score']:.1%}"
-            )
+            if predictions and isinstance(predictions[0], list):
+                predictions = predictions[0]
+            scores = {
+                item["label"].upper(): float(item["score"])
+                for item in predictions
+                if item.get("label", "").upper() in {"POSITIVE", "NEGATIVE"}
+            }
+            if set(scores) != {"POSITIVE", "NEGATIVE"}:
+                st.error("Model beklenmeyen bir sonuç döndürdü.")
+            else:
+                sentiment = (
+                    "positive" if scores["POSITIVE"] >= scores["NEGATIVE"] else "negative"
+                )
+                label = "Pozitif" if sentiment == "positive" else "Negatif"
+                color = "green" if sentiment == "positive" else "red"
+                st.markdown(f"### Duygu: :{color}[{label}]")
+                st.metric("Güven", f"{max(scores.values()):.1%}")
+                st.caption(
+                    f"Pozitif: {scores['POSITIVE']:.1%} · "
+                    f"Negatif: {scores['NEGATIVE']:.1%}"
+                )

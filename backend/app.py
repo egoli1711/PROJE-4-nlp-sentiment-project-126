@@ -45,7 +45,12 @@ class AnalysisResponse(BaseModel):
 
 @lru_cache(maxsize=1)
 def get_classifier() -> Any:
-    return pipeline("sentiment-analysis", model=MODEL_NAME, tokenizer=MODEL_NAME)
+    return pipeline(
+        "sentiment-analysis",
+        model=MODEL_NAME,
+        tokenizer=MODEL_NAME,
+        framework="pt",
+    )
 
 
 def require_api_key(

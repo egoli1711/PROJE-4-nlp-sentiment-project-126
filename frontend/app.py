@@ -2,7 +2,10 @@ import requests
 import streamlit as st
 from dotenv import load_dotenv
 
-from frontend.config import get_setting, is_secure_api_url
+if __package__:
+    from .config import get_setting, is_secure_api_url
+else:
+    from config import get_setting, is_secure_api_url
 
 load_dotenv()
 
